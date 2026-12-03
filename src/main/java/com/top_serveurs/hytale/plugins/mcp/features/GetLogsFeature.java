@@ -17,7 +17,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Deque;
 import java.util.List;
 
 public class GetLogsFeature implements McpFeature {
@@ -39,7 +42,7 @@ public class GetLogsFeature implements McpFeature {
     public McpTool getToolDefinition() {
         return new McpTool(
             "get_logs",
-            "Retrieves server logs. Optionally specify line count, log level, and date. Default: 100 lines, all levels, latest logs.",
+            "Returns the last N lines of the newest server log (the server writes one log file per start). Optionally filter by level (stack traces stay attached to their entry) or pick the newest log from a given date. Default: 100 lines, all levels.",
             "function"
         );
     }
@@ -49,8 +52,8 @@ public class GetLogsFeature implements McpFeature {
         return McpToolSchema.schemaWithProperties(
             java.util.Map.of(
                 "lines", McpToolSchema.integerProperty("Number of lines to return (max 1000)"),
-                "level", McpToolSchema.stringProperty("Filter by log level, e.g. INFO, WARN, ERROR"),
-                "date", McpToolSchema.stringProperty("Log file date in YYYY-MM-DD format")
+                "level", McpToolSchema.stringProperty("Filter by log level: INFO, WARN, SEVERE (or FINE etc.)"),
+                "date", McpToolSchema.stringProperty("Use the newest log from this date (YYYY-MM-DD) instead of the newest overall")
             ),
             java.util.List.of()
         );
@@ -90,7 +93,8 @@ public class GetLogsFeature implements McpFeature {
                 }
             }
 
-            String logContent = readLogs(lineCount, logLevel, date);
+            File logFile = findLogFile(date);
+            String logContent = readLogs(logFile, lineCount, logLevel, date);
 
             JsonObject response = new JsonObject();
             response.addProperty("lineCount", lineCount);
@@ -100,6 +104,7 @@ public class GetLogsFeature implements McpFeature {
             if (date != null) {
                 response.addProperty("date", date);
             }
+            response.addProperty("file", logFile != null ? logFile.getName() : null);
             response.addProperty("content", logContent);
             response.addProperty("timestamp", LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
 
@@ -110,8 +115,15 @@ public class GetLogsFeature implements McpFeature {
         }
     }
 
-    private String readLogs(int lineCount, String logLevel, String date) throws IOException {
-        File logFile = findLogFile(date);
+    /**
+     * Returns the LAST {@code lineCount} matching lines of the chosen log file.
+     *
+     * <p>Server log lines look like {@code [2026/12/03 19:37:22   INFO]   [Source] message}; a stack
+     * trace's continuation lines don't start with {@code [}. With a level filter, continuation lines
+     * stay attached to the entry they belong to, so filtering on SEVERE keeps the trace instead of
+     * just its headline.
+     */
+    private String readLogs(File logFile, int lineCount, String logLevel, String date) throws IOException {
         if (logFile == null || !logFile.exists()) {
             return "No log file found" + (date != null ? " for date: " + date : "");
         }
@@ -120,68 +132,72 @@ public class GetLogsFeature implements McpFeature {
             return "Permission denied: cannot read log file";
         }
 
-        List<String> lines = new ArrayList<>();
-        int linesToRead = lineCount;
+        String levelTag = logLevel != null ? " " + logLevel.trim().toUpperCase() + "]" : null;
+        Deque<String> tail = new ArrayDeque<>(Math.min(lineCount, 1024));
+        boolean inMatchingEntry = false;
 
         try (BufferedReader reader = new BufferedReader(new FileReader(logFile))) {
             String line;
             while ((line = reader.readLine()) != null) {
-                if (logLevel == null || line.contains("[" + logLevel + "]") || 
-                    line.toUpperCase().contains(" " + logLevel + " ")) {
-                    lines.add(line);
-                    if (lines.size() >= linesToRead) {
-                        break;
+                boolean entryStart = line.startsWith("[");
+                if (levelTag != null) {
+                    if (entryStart) {
+                        int close = line.indexOf(']');
+                        inMatchingEntry = close > 0 && line.substring(0, close + 1).toUpperCase().endsWith(levelTag);
+                    }
+                    if (!inMatchingEntry) {
+                        continue;
                     }
                 }
+                if (tail.size() == lineCount) {
+                    tail.removeFirst();
+                }
+                tail.addLast(line);
             }
         }
 
-        if (lines.isEmpty()) {
+        if (tail.isEmpty()) {
             return "No logs found" + (logLevel != null ? " with level: " + logLevel : "");
         }
 
-        if (lines.size() >= linesToRead) {
-            int fromIndex = Math.max(0, lines.size() - linesToRead);
-            return String.join("\n", lines.subList(fromIndex, lines.size()));
-        }
-
-        return String.join("\n", lines);
+        return String.join("\n", tail);
     }
 
+    /**
+     * The newest log file, or the newest one from {@code date} (YYYY-MM-DD) if given.
+     *
+     * <p>The server writes one {@code YYYY-MM-DD_HH-MM-SS_server.log} per start, no {@code latest.log}.
+     * Names sort chronologically, so "newest" is the greatest name rather than whatever order
+     * {@code listFiles} happens to return (unspecified, and how this once served a months-old log).
+     */
     private File findLogFile(String date) {
-        String logFileName = "latest.log";
-        
-        if (date != null) {
-            logFileName = date + ".log";
-        }
-
-        Path[] possiblePaths = {
-            Paths.get("logs", logFileName),
-            Paths.get("..", "logs", logFileName),
-            Paths.get(".", logFileName),
-            Paths.get("server", "logs", logFileName),
-            Paths.get("..", "..", "logs", logFileName)
-        };
-
-        for (Path path : possiblePaths) {
-            File file = path.toFile();
-            if (file.exists() && file.isFile()) {
-                return file;
+        if (date == null) {
+            // Kept for servers that do write a latest.log.
+            for (Path dir : LOG_DIRS) {
+                File latest = dir.resolve("latest.log").toFile();
+                if (latest.isFile()) {
+                    return latest;
+                }
             }
         }
 
-        if (date == null) {
-            File logsDir = new File("logs");
-            if (logsDir.exists() && logsDir.isDirectory()) {
-                File[] logFiles = logsDir.listFiles((dir, name) -> name.endsWith(".log"));
-                if (logFiles != null && logFiles.length > 0) {
-                    return logFiles[logFiles.length - 1];
-                }
+        for (Path dir : LOG_DIRS) {
+            File[] logFiles = dir.toFile().listFiles((d, name) -> name.endsWith(".log")
+                    && (date == null || name.startsWith(date)));
+            if (logFiles != null && logFiles.length > 0) {
+                return Arrays.stream(logFiles).max(Comparator.comparing(File::getName)).get();
             }
         }
 
         return null;
     }
+
+    private static final Path[] LOG_DIRS = {
+        Paths.get("logs"),
+        Paths.get("..", "logs"),
+        Paths.get("server", "logs"),
+        Paths.get("..", "..", "logs")
+    };
 
     @Override
     public boolean hasPermission(McpAuthManager.AuthLevel authLevel, McpConfig config) {
