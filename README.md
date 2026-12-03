@@ -529,23 +529,24 @@ Broadcasts a message to all connected players.
 ```
 
 #### `get_logs`
-Retrieves server logs with optional filtering.
+Returns the last N lines of the newest server log. The server writes one log file per start
+(`YYYY-MM-DD_HH-MM-SS_server.log`); the file used is reported as `file`.
 
 **Example Prompt:**
-> "Show me the last 50 error logs"
-> "Get server logs from yesterday"
+> "Show me the last 50 SEVERE log entries"
+> "Get the end of the server log from yesterday"
 > "What are the recent warnings in the logs?"
 
 **Parameters:**
-- `lines` (int, optional): Number of lines to retrieve (default: 100, max: 1000)
-- `level` (string, optional): Filter by log level (e.g., "INFO", "WARNING", "ERROR", "SEVERE")
-- `date` (string, optional): Log file date in format "YYYY-MM-DD"
+- `lines` (int, optional): Number of lines to return from the end of the log (default: 100, max: 1000)
+- `level` (string, optional): Filter by log level: `INFO`, `WARN`, `SEVERE` (or `FINE` etc.). Stack-trace lines stay attached to the entry they belong to.
+- `date` (string, optional): Use the newest log from this date (`YYYY-MM-DD`) instead of the newest overall
 
 **Example Request:**
 ```json
 {
   "lines": 50,
-  "level": "ERROR"
+  "level": "SEVERE"
 }
 ```
 
@@ -553,13 +554,11 @@ Retrieves server logs with optional filtering.
 ```json
 {
   "lineCount": 50,
-  "level": "ERROR",
-  "content": "[2026-02-01 10:30:45] [ERROR] Failed to connect to database\n[2026-02-01 10:30:45 [ERROR] Connection timeout\n...",
-  "timestamp": "2026-02-01T10:32:00"
+  "level": "SEVERE",
+  "file": "2026-12-03_19-51-16_server.log",
+  "content": "[2026/12/03 19:34:38 SEVERE] [Hytale] Exception in thread ...\njava.lang.NoSuchMethodError: ...\n\tat ...",
+  "timestamp": "2026-12-03T19:52:00"
 }
-```
-
-**Example Request for specific date:**
 ```json
 {
   "date": "2024-01-14",
