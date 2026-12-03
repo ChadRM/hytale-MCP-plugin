@@ -4,19 +4,22 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.hypixel.hytale.logger.HytaleLogger;
-import com.hypixel.hytale.math.util.ChunkUtil;
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
 import com.hypixel.hytale.server.core.asset.type.fluid.Fluid;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
-import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
+import com.hypixel.hytale.server.core.universe.world.accessor.SectionReader;
+import com.hypixel.hytale.server.core.universe.world.chunk.heightmap.HeightmapColumn;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
+import com.top_serveurs.hytale.plugins.mcp.world.WorldBlocks;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
 import com.top_serveurs.hytale.plugins.mcp.models.McpTool;
 import com.top_serveurs.hytale.plugins.mcp.models.McpToolCall;
 import com.top_serveurs.hytale.plugins.mcp.models.McpToolResponse;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -25,22 +28,16 @@ import java.util.concurrent.CompletableFuture;
  * alternative to scan_region for terrain-following builds (roads, rivers, settlement siting) where
  * a full 3D block dump would be mostly air and wildly oversized for the question being asked.
  *
- * <p>Uses {@code WorldChunk.getHeight(localX, localZ)} - the engine's own maintained heightmap - for
- * an O(1) lookup per column instead of scanning blocks top-down. {@code World} doesn't expose this
- * directly; it's reached via {@code getChunk(ChunkUtil.indexChunkFromBlock(x, z))} then
- * {@code chunk.getHeight(x & ChunkUtil.SIZE_MASK, z & ChunkUtil.SIZE_MASK)}.
+ * <p>Uses the engine's own maintained heightmap ({@code HeightmapColumn}, a component on each chunk
+ * column since Update 8) for an O(1) lookup per column instead of scanning blocks top-down.
  *
- * <p>Deliberately calls {@code World.getChunk(long)}, not {@code getChunkIfLoaded(long)} - the
- * latter returns {@code null} for an unloaded chunk instead of loading it, which made this tool
- * silently fail (report every column as unloaded) whenever no player was nearby to keep chunks
- * loaded, even though {@code get_block}/{@code scan_region} worked fine in the same situation.
- * Confirmed via decompiling {@code IChunkAccessorSync.getBlock} (which {@code getBlockType} calls
- * internally) that it forces a load through this exact same {@code getChunk(long)} default method -
- * {@code getChunkIfLoaded} was just the wrong call for a tool that's supposed to work regardless of
- * player proximity. {@code getChunk} blocks synchronously (safe from the world thread specifically -
- * it pumps the world's own task queue while waiting rather than deadlocking) until the chunk loads,
- * so worst-case latency scales with how many distinct, currently-unloaded chunks a call touches;
- * {@code maxHeightmapSamples} already bounds that.
+ * <p>Since Update 8 a chunk is a column of separately loaded 32-cubed sections, so this runs in
+ * three steps, all asynchronous: load the sampled columns (which carry the heightmap), read each
+ * sampled height to work out which sections the surface, canopy walk-down and fluid scan will touch,
+ * load just those, then sample. Like {@code get_block}/{@code scan_region} it loads (or generates)
+ * what it needs rather than reporting "unloaded" whenever no player happens to be nearby; that was
+ * a real bug here once, with the pre-Update-8 {@code getChunkIfLoaded}. Worst-case latency scales
+ * with how many distinct unloaded columns a call touches; {@code maxHeightmapSamples} bounds that.
  *
  * <p>The engine's own heightmap reports the literal topmost block, which is overhanging tree canopy
  * ({@code Plant_Leaves_*}) more often than not near vegetation - by default this walks down past
@@ -51,8 +48,8 @@ import java.util.concurrent.CompletableFuture;
  * that version changes, since new tree species could ship under a different naming scheme.
  *
  * <p>Also reports the water surface (if any) above each column's ground: fluids live on a separate
- * per-chunk data channel from block type in this engine ({@code WorldChunk.getFluidId}/{@code
- * getFluidLevel}), so a lake bed can be all `chunk.getHeight` ever reports, with the actual water
+ * per-section data channel from block type in this engine ({@code SectionReader.getFluidId}/{@code
+ * getFluidLevel}), so a lake bed can be all the heightmap ever reports, with the actual water
  * surface floating invisibly above it as far as block-type-only tools are concerned. Confirmed live:
  * a player standing in visibly 2-block-deep water had every block-type-based tool report plain air.
  */
@@ -149,10 +146,13 @@ public class GetHeightmapFeature implements McpFeature {
 
         CompletableFuture<McpToolResponse> future = new CompletableFuture<>();
 
-        world.execute(() -> {
+        WorldBlocks.loadColumns(world, minX, minZ, maxX, maxZ)
+                .thenApplyAsync(v -> sectionsNearSurface(world, minX, minZ, maxX, maxZ, stride), world)
+                .thenCompose(points -> WorldBlocks.loadBlocks(world, points, WorldBlocks.READ_FLAGS)).thenRunAsync(() -> {
             try {
                 JsonArray columns = new JsonArray();
                 int unloadedCount = 0;
+                SectionReader reader = WorldBlocks.reader(world);
 
                 for (int x = minX; x <= maxX; x += stride) {
                     for (int z = minZ; z <= maxZ; z += stride) {
@@ -160,27 +160,25 @@ public class GetHeightmapFeature implements McpFeature {
                         column.addProperty("x", x);
                         column.addProperty("z", z);
 
-                        WorldChunk chunk = world.getChunk(ChunkUtil.indexChunkFromBlock(x, z));
-                        if (chunk == null) {
+                        int height = WorldBlocks.height(world, x, z);
+                        if (height == HeightmapColumn.NO_HEIGHT) {
                             column.addProperty("loaded", false);
                             unloadedCount++;
                             columns.add(column);
                             continue;
                         }
 
-                        int localX = x & ChunkUtil.SIZE_MASK;
-                        int localZ = z & ChunkUtil.SIZE_MASK;
-                        short canopyTopY = chunk.getHeight(localX, localZ);
+                        int canopyTopY = height;
 
                         column.addProperty("loaded", true);
 
                         int groundY = canopyTopY;
-                        BlockType groundType = world.getBlockType(x, groundY, z);
+                        BlockType groundType = WorldBlocks.blockType(reader, x, groundY, z);
                         int skipped = 0;
                         if (skipFoliage) {
                             while (isFoliageCanopy(groundType) && skipped < MAX_FOLIAGE_SKIP_DEPTH) {
                                 groundY--;
-                                groundType = world.getBlockType(x, groundY, z);
+                                groundType = WorldBlocks.blockType(reader, x, groundY, z);
                                 skipped++;
                             }
                         }
@@ -194,14 +192,14 @@ public class GetHeightmapFeature implements McpFeature {
 
                         if (skipped > 0) {
                             column.addProperty("canopyTopY", (int) canopyTopY);
-                            BlockType canopyType = world.getBlockType(x, canopyTopY, z);
+                            BlockType canopyType = WorldBlocks.blockType(reader, x, canopyTopY, z);
                             column.addProperty("canopyBlockType", canopyType != null ? canopyType.getId() : null);
                         }
 
                         Integer waterSurfaceY = null;
                         String fluidType = null;
                         for (int fy = groundY + 1; fy <= groundY + MAX_FLUID_SCAN_HEIGHT; fy++) {
-                            int fluidId = chunk.getFluidId(x, fy, z);
+                            int fluidId = reader.getFluidId(x, fy, z);
                             if (fluidId != Fluid.EMPTY_ID) {
                                 waterSurfaceY = fy;
                                 Fluid fluid = Fluid.getAssetMap().getAsset(fluidId);
@@ -230,9 +228,35 @@ public class GetHeightmapFeature implements McpFeature {
                 logger.atSevere().withCause(t).log("[GET_HEIGHTMAP] Exception");
                 future.complete(McpToolResponse.error(t.toString()));
             }
+        }, world).exceptionally(t -> {
+            logger.atSevere().withCause(t).log("[GET_HEIGHTMAP] Section load failed");
+            future.complete(McpToolResponse.error("Failed to load chunk sections: " + t));
+            return null;
         });
 
         return future.join();
+    }
+
+    /**
+     * World thread, after the columns are loaded: a point in every section between each sampled
+     * column's canopy walk-down floor and its fluid-scan ceiling, for preloading.
+     */
+    private static List<int[]> sectionsNearSurface(World world, int minX, int minZ, int maxX, int maxZ, int stride) {
+        List<int[]> points = new ArrayList<>();
+        for (int x = minX; x <= maxX; x += stride) {
+            for (int z = minZ; z <= maxZ; z += stride) {
+                int height = WorldBlocks.height(world, x, z);
+                if (height == HeightmapColumn.NO_HEIGHT) {
+                    continue;
+                }
+                int top = height + MAX_FLUID_SCAN_HEIGHT;
+                for (int y = height - MAX_FOLIAGE_SKIP_DEPTH; y < top; y += 16) {
+                    points.add(new int[]{x, y, z});
+                }
+                points.add(new int[]{x, top, z});
+            }
+        }
+        return points;
     }
 
     @Override

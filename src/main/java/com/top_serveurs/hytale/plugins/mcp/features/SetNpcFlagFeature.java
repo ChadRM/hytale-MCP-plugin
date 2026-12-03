@@ -11,8 +11,8 @@ import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
-import com.hypixel.hytale.server.npc.role.Role;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
+import com.hypixel.hytale.server.npc.role.support.FlagsComponent;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
@@ -26,7 +26,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Sets one of a Role's named-flag slots directly on the nearest matching NPC (Role.setFlag(int,
+ * Sets one of a Role's named-flag slots directly on the nearest matching NPC (FlagsComponent.setFlag(int,
  * boolean), the same runtime state ActionSetFlag/SensorFlag read and write from inside Role JSON).
  * Flag *names* only exist at Role-build time - each name gets assigned the next free integer slot
  * on first reference, via a per-Role-asset SlotMapper (confirmed via javap on
@@ -139,20 +139,22 @@ public class SetNpcFlagFeature implements McpFeature {
                 Store<EntityStore> store = world.getEntityStore().getStore();
                 Vector3d finalSearchCenter = searchCenter;
 
-                NPCEntity[] nearestHolder = new NPCEntity[1];
+                NPCComponent[] nearestHolder = new NPCComponent[1];
+                FlagsComponent[] flagsHolder = new FlagsComponent[1];
                 double[] nearestDistanceHolder = { Double.MAX_VALUE };
 
-                store.forEachChunk(NPCEntity.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
+                store.forEachChunk(NPCComponent.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
                     for (int i = 0; i < chunk.size(); i++) {
                         TransformComponent transform = chunk.getComponent(i, TransformComponent.getComponentType());
                         if (transform == null) continue;
                         double distance = transform.getPosition().distance(finalSearchCenter);
                         if (distance <= radius && distance < nearestDistanceHolder[0]) {
-                            NPCEntity npc = chunk.getComponent(i, NPCEntity.getComponentType());
+                            NPCComponent npc = chunk.getComponent(i, NPCComponent.getComponentType());
                             if (npc == null) continue;
                             String npcTypeId = npc.getNPCTypeId();
                             if (npcTypeIdFilter != null && !npcTypeIdFilter.equalsIgnoreCase(npcTypeId)) continue;
                             nearestHolder[0] = npc;
+                            flagsHolder[0] = chunk.getComponent(i, FlagsComponent.getComponentType());
                             nearestDistanceHolder[0] = distance;
                         }
                     }
@@ -164,19 +166,20 @@ public class SetNpcFlagFeature implements McpFeature {
                     return;
                 }
 
-                Role role = nearestHolder[0].getRole();
-                if (role == null) {
-                    future.complete(McpToolResponse.error("Nearest NPC has no active Role"));
+                // Since Update 8 Role flag bits live in their own entity component, not on Role.
+                FlagsComponent flags = flagsHolder[0];
+                if (nearestHolder[0].getRole() == null || flags == null) {
+                    future.complete(McpToolResponse.error("Nearest NPC has no active Role flags"));
                     return;
                 }
 
-                role.setFlag(finalFlagIndex, value);
+                flags.setFlag(finalFlagIndex, value);
 
                 JsonObject response = new JsonObject();
                 response.addProperty("npcTypeId", nearestHolder[0].getNPCTypeId());
                 response.addProperty("flagIndex", finalFlagIndex);
                 response.addProperty("value", value);
-                response.addProperty("nowSet", role.isFlagSet(finalFlagIndex));
+                response.addProperty("nowSet", flags.isFlagSet(finalFlagIndex));
 
                 logger.atInfo().log("[SET_NPC_FLAG] Set flag " + finalFlagIndex + "=" + value + " on nearest "
                         + nearestHolder[0].getNPCTypeId());

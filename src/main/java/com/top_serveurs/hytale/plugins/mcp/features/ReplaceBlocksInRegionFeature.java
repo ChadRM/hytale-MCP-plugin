@@ -3,14 +3,13 @@ package com.top_serveurs.hytale.plugins.mcp.features;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.hypixel.hytale.logger.HytaleLogger;
-import com.hypixel.hytale.math.util.ChunkUtil;
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
-import com.hypixel.hytale.server.core.asset.type.blocktype.config.Rotation;
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.RotationTuple;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
-import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
+import com.hypixel.hytale.server.core.universe.world.accessor.SectionReader;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
+import com.top_serveurs.hytale.plugins.mcp.world.WorldBlocks;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
 import com.top_serveurs.hytale.plugins.mcp.models.McpTool;
@@ -158,7 +157,7 @@ public class ReplaceBlocksInRegionFeature implements McpFeature {
         BlockType finalReplaceBlockType = replaceBlockType;
         CompletableFuture<McpToolResponse> future = new CompletableFuture<>();
 
-        world.execute(() -> {
+        WorldBlocks.loadBox(world, minX, minY, minZ, maxX, maxY, maxZ, finalReplaceBlockType != null ? WorldBlocks.WRITE_FLAGS : WorldBlocks.READ_FLAGS).thenRunAsync(() -> {
             try {
                 int matchCount = 0;
                 int replacedCount = 0;
@@ -169,14 +168,11 @@ public class ReplaceBlocksInRegionFeature implements McpFeature {
                 TreeMap<Integer, Integer> histogramByX = new TreeMap<>();
                 TreeMap<Integer, Integer> histogramByZ = new TreeMap<>();
 
+                SectionReader reader = WorldBlocks.reader(world);
                 for (int x = minX; x <= maxX; x++) {
                     for (int z = minZ; z <= maxZ; z++) {
-                        WorldChunk chunk = world.getChunk(ChunkUtil.indexChunkFromBlock(x, z));
-                        if (chunk == null) {
-                            continue;
-                        }
                         for (int y = minY; y <= maxY; y++) {
-                            BlockType blockType = world.getBlockType(x, y, z);
+                            BlockType blockType = WorldBlocks.blockType(reader, x, y, z);
                             if (blockType != matchBlockType) {
                                 continue;
                             }
@@ -192,11 +188,10 @@ public class ReplaceBlocksInRegionFeature implements McpFeature {
                             histogramByZ.merge(z, 1, Integer::sum);
 
                             if (finalReplaceBlockType != null) {
-                                // Same 7-arg placeBlock overload SetBlocksBatchFeature uses -
-                                // test=false skips the occupancy check that would otherwise reject
-                                // overwriting an already-solid block.
-                                RotationTuple rotationTuple = RotationTuple.of(Rotation.None, Rotation.None, Rotation.None);
-                                boolean placed = chunk.placeBlock(x, y, z, finalReplaceBlockType.getId(), rotationTuple, 0, false);
+                                // Same unconditional write SetBlocksBatchFeature uses - no
+                                // occupancy check, so it overwrites the matched solid block.
+                                boolean placed = WorldBlocks.setBlock(world, x, y, z, finalReplaceBlockType, RotationTuple.NONE_INDEX)
+                                        || WorldBlocks.isBlock(world, x, y, z, finalReplaceBlockType);
                                 if (placed) {
                                     replacedCount++;
                                 } else {
@@ -248,6 +243,10 @@ public class ReplaceBlocksInRegionFeature implements McpFeature {
                 logger.atSevere().withCause(t).log("[REPLACE_BLOCKS_IN_REGION] Exception");
                 future.complete(McpToolResponse.error(t.toString()));
             }
+        }, world).exceptionally(t -> {
+            logger.atSevere().withCause(t).log("[REPLACE_BLOCKS_IN_REGION] Section load failed");
+            future.complete(McpToolResponse.error("Failed to load chunk sections: " + t));
+            return null;
         });
 
         return future.join();

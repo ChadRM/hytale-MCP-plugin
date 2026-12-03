@@ -12,8 +12,8 @@ import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
-import com.hypixel.hytale.server.npc.role.Role;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
+import com.hypixel.hytale.server.npc.role.support.FlagsComponent;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit;
  * CSV rows to a dedicated file on a fixed wall-clock interval until stop_npc_trace is called. Built
  * because polling get_npc_position by hand - even every few seconds - misses the exact moment a
  * Role's committed heading flips. This samples much faster (default 200ms) and reads the Role's raw
- * flag bits directly (Role.isFlagSet, the same accessor set_npc_flag already uses), so the trace
+ * flag bits directly (FlagsComponent.isFlagSet, the same state set_npc_flag writes), so the trace
  * shows precisely when and where a heading commitment changes, not just where the NPC ends up
  * seconds later.
  *
@@ -219,9 +219,9 @@ public class StartNpcTraceFeature implements McpFeature {
                 long elapsed = System.currentTimeMillis() - NpcTraceState.startTimeMillis;
 
                 boolean[] flags = new boolean[4];
-                Role role = nearest.role;
+                FlagsComponent flagsComponent = nearest.flags;
                 for (int i = 0; i < 4; i++) {
-                    flags[i] = role != null && role.isFlagSet(i);
+                    flags[i] = flagsComponent != null && flagsComponent.isFlagSet(i);
                 }
 
                 writer.write(elapsed + "," + nearest.position.x() + "," + nearest.position.y() + ","
@@ -241,18 +241,19 @@ public class StartNpcTraceFeature implements McpFeature {
         NearestResult[] holder = new NearestResult[1];
         double[] nearestDistanceHolder = { Double.MAX_VALUE };
 
-        store.forEachChunk(NPCEntity.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
+        store.forEachChunk(NPCComponent.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
             for (int i = 0; i < chunk.size(); i++) {
                 TransformComponent transform = chunk.getComponent(i, TransformComponent.getComponentType());
                 if (transform == null) continue;
                 double distance = transform.getPosition().distance(searchCenter);
                 if (distance <= radius && distance < nearestDistanceHolder[0]) {
-                    NPCEntity npc = chunk.getComponent(i, NPCEntity.getComponentType());
+                    NPCComponent npc = chunk.getComponent(i, NPCComponent.getComponentType());
                     String npcTypeId = npc != null ? npc.getNPCTypeId() : "unknown";
                     if (npcTypeIdFilter != null && !npcTypeIdFilter.equalsIgnoreCase(npcTypeId)) continue;
                     Rotation3f rotation = transform.getRotation();
-                    Role role = npc != null ? npc.getRole() : null;
-                    holder[0] = new NearestResult(npcTypeId, transform.getPosition(), rotation.yaw(), role);
+                    // Since Update 8 Role flag bits live in their own entity component.
+                    FlagsComponent flags = chunk.getComponent(i, FlagsComponent.getComponentType());
+                    holder[0] = new NearestResult(npcTypeId, transform.getPosition(), rotation.yaw(), flags);
                     nearestDistanceHolder[0] = distance;
                 }
             }
@@ -265,13 +266,13 @@ public class StartNpcTraceFeature implements McpFeature {
         final String npcTypeId;
         final Vector3d position;
         final float yaw;
-        final Role role;
+        final FlagsComponent flags;
 
-        NearestResult(String npcTypeId, Vector3d position, float yaw, Role role) {
+        NearestResult(String npcTypeId, Vector3d position, float yaw, FlagsComponent flags) {
             this.npcTypeId = npcTypeId;
             this.position = position;
             this.yaw = yaw;
-            this.role = role;
+            this.flags = flags;
         }
     }
 

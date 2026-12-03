@@ -8,6 +8,7 @@ import com.hypixel.hytale.logger.HytaleLogger;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
+import com.top_serveurs.hytale.plugins.mcp.world.WorldBlocks;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
 import com.top_serveurs.hytale.plugins.mcp.models.McpTool;
@@ -123,7 +124,7 @@ public class BreakBlocksBatchFeature implements McpFeature {
 
         CompletableFuture<McpToolResponse> future = new CompletableFuture<>();
 
-        world.execute(() -> {
+        WorldBlocks.loadBlocks(world, WorldBlocks.positions(coords), WorldBlocks.WRITE_FLAGS).thenRunAsync(() -> {
             try {
                 JsonArray results = new JsonArray();
                 int successCount = 0;
@@ -137,7 +138,7 @@ public class BreakBlocksBatchFeature implements McpFeature {
                     int z = coord.get("z").getAsInt();
 
                     try {
-                        boolean changed = world.breakBlock(x, y, z, 0);
+                        boolean changed = WorldBlocks.breakBlock(world, x, y, z);
                         successCount++;
 
                         JsonObject result = new JsonObject();
@@ -174,6 +175,10 @@ public class BreakBlocksBatchFeature implements McpFeature {
                 logger.atSevere().withCause(t).log("[BREAK_BLOCKS_BATCH] Exception");
                 future.complete(McpToolResponse.error(t.toString()));
             }
+        }, world).exceptionally(t -> {
+            logger.atSevere().withCause(t).log("[BREAK_BLOCKS_BATCH] Section load failed");
+            future.complete(McpToolResponse.error("Failed to load chunk sections: " + t));
+            return null;
         });
 
         return future.join();

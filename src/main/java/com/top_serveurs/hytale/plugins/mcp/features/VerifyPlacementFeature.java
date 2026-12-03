@@ -5,12 +5,12 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.hypixel.hytale.logger.HytaleLogger;
-import com.hypixel.hytale.math.util.ChunkUtil;
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
-import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
+import com.hypixel.hytale.server.core.universe.world.accessor.SectionReader;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
+import com.top_serveurs.hytale.plugins.mcp.world.WorldBlocks;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
 import com.top_serveurs.hytale.plugins.mcp.models.McpTool;
@@ -141,14 +141,22 @@ public class VerifyPlacementFeature implements McpFeature {
             return McpToolResponse.error("World not found: " + worldUuidStr);
         }
 
+        java.util.List<int[]> toLoad = new java.util.ArrayList<>(WorldBlocks.positions(blocks));
+        if (checkSupport) {
+            for (int[] p : WorldBlocks.positions(blocks)) {
+                toLoad.add(new int[]{p[0], p[1] - 1, p[2]});
+            }
+        }
+
         CompletableFuture<McpToolResponse> future = new CompletableFuture<>();
 
-        world.execute(() -> {
+        WorldBlocks.loadBlocks(world, toLoad, WorldBlocks.READ_FLAGS).thenRunAsync(() -> {
             try {
                 JsonArray wrong = new JsonArray();
                 JsonArray unsupported = new JsonArray();
                 int correctCount = 0;
 
+                SectionReader reader = WorldBlocks.reader(world);
                 for (int i = 0; i < blocks.size(); i++) {
                     JsonObject blockData = blocks.get(i).getAsJsonObject();
 
@@ -157,10 +165,9 @@ public class VerifyPlacementFeature implements McpFeature {
                     int z = blockData.get("z").getAsInt();
                     String expected = blockData.get("blockType").getAsString();
 
-                    WorldChunk chunk = world.getChunk(ChunkUtil.indexChunkFromBlock(x, z));
-                    BlockType actualType = world.getBlockType(x, y, z);
+                    BlockType actualType = WorldBlocks.blockType(reader, x, y, z);
 
-                    String actualId = (chunk == null || actualType == null)
+                    String actualId = actualType == null
                             ? null
                             : (actualType == BlockType.EMPTY ? "AIR" : actualType.getId());
 
@@ -178,7 +185,7 @@ public class VerifyPlacementFeature implements McpFeature {
                     }
 
                     if (checkSupport) {
-                        BlockType belowType = world.getBlockType(x, y - 1, z);
+                        BlockType belowType = WorldBlocks.blockType(reader, x, y - 1, z);
                         boolean supported = belowType != null && belowType != BlockType.EMPTY;
                         if (!supported) {
                             JsonObject floating = new JsonObject();
@@ -208,6 +215,10 @@ public class VerifyPlacementFeature implements McpFeature {
                 logger.atSevere().withCause(t).log("[VERIFY_PLACEMENT] Exception");
                 future.complete(McpToolResponse.error(t.toString()));
             }
+        }, world).exceptionally(t -> {
+            logger.atSevere().withCause(t).log("[VERIFY_PLACEMENT] Section load failed");
+            future.complete(McpToolResponse.error("Failed to load chunk sections: " + t));
+            return null;
         });
 
         return future.join();

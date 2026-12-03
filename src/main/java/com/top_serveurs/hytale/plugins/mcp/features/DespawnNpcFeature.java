@@ -14,7 +14,7 @@ import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
@@ -31,7 +31,7 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * Removes NPC entities near a position (either explicit x/y/z or near a named player). Finds
- * candidates by scanning every entity carrying an NPCEntity component and comparing live Transform
+ * candidates by scanning every entity carrying an NPCComponent component and comparing live Transform
  * position against the search center - there's no per-NPC handle returned by spawn_npc to target
  * directly (yet), so "nearest within radius" is the practical way to despawn something just placed.
  * Removes only the single nearest match by default; set all:true to clear everything in radius.
@@ -132,14 +132,14 @@ public class DespawnNpcFeature implements McpFeature {
                 Vector3d searchCenter = center;
 
                 List<Candidate> candidates = new ArrayList<>();
-                store.forEachChunk(NPCEntity.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
+                store.forEachChunk(NPCComponent.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
                     for (int i = 0; i < chunk.size(); i++) {
                         TransformComponent transform = chunk.getComponent(i, TransformComponent.getComponentType());
                         if (transform == null) continue;
                         Vector3d pos = transform.getPosition();
                         double distance = pos.distance(searchCenter);
                         if (distance <= radius) {
-                            NPCEntity npc = chunk.getComponent(i, NPCEntity.getComponentType());
+                            NPCComponent npc = chunk.getComponent(i, NPCComponent.getComponentType());
                             String npcTypeId = npc != null ? npc.getNPCTypeId() : "unknown";
                             if (npcTypeIdFilter != null && !npcTypeIdFilter.equalsIgnoreCase(npcTypeId)) continue;
                             candidates.add(new Candidate(chunk.getReferenceTo(i), npcTypeId, pos, distance));

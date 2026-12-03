@@ -4,13 +4,13 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.hypixel.hytale.logger.HytaleLogger;
-import com.hypixel.hytale.math.util.ChunkUtil;
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
 import com.hypixel.hytale.server.core.asset.type.fluid.Fluid;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
-import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
+import com.hypixel.hytale.server.core.universe.world.accessor.SectionReader;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
+import com.top_serveurs.hytale.plugins.mcp.world.WorldBlocks;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
 import com.top_serveurs.hytale.plugins.mcp.models.McpTool;
@@ -28,14 +28,13 @@ import java.util.concurrent.CompletableFuture;
  * "what's actually built here", not a full lattice.
  *
  * <p>Also reports fluid (water/lava) presence separately from block type - this engine tracks
- * fluids on their own per-chunk data channel ({@code WorldChunk.getFluidId}/{@code getFluidLevel}),
- * so a position can be full of water while {@code getBlockType} still reports plain air there.
+ * fluids on their own per-section data channel ({@code SectionReader.getFluidId}/{@code getFluidLevel}),
+ * so a position can be full of water while its block type still reports plain air.
  *
  * <p>Volume is capped by {@code maxScanVolume} (mirrors set_blocks_batch's maxBlocksBatch cap) to
- * bound both response size and worst-case blocking time: each position not yet resolved triggers
- * getBlockType's normal chunk-load-on-demand behavior, so a very large box spanning many unloaded
- * chunks could stall the world thread for a while. Callers scanning a big area should keep it to
- * chunks they know are already loaded (e.g. right around a player).
+ * bound response size and load time: every chunk section the box touches is loaded (or generated)
+ * asynchronously before the scan runs, so a very large box over unexplored terrain can take a while
+ * to answer.
  */
 public class ScanRegionFeature implements McpFeature {
 
@@ -126,24 +125,24 @@ public class ScanRegionFeature implements McpFeature {
 
         CompletableFuture<McpToolResponse> future = new CompletableFuture<>();
 
-        world.execute(() -> {
+        WorldBlocks.loadBox(world, minX, minY, minZ, maxX, maxY, maxZ, WorldBlocks.READ_FLAGS).thenRunAsync(() -> {
             try {
                 JsonArray blocks = new JsonArray();
                 JsonArray fluids = new JsonArray();
                 int airCount = 0;
                 int unloadedCount = 0;
 
+                SectionReader reader = WorldBlocks.reader(world);
                 for (int x = minX; x <= maxX; x++) {
                     for (int z = minZ; z <= maxZ; z++) {
-                        WorldChunk chunk = world.getChunk(ChunkUtil.indexChunkFromBlock(x, z));
                         for (int y = minY; y <= maxY; y++) {
-                            BlockType blockType = world.getBlockType(x, y, z);
-                            if (blockType == null || chunk == null) {
+                            BlockType blockType = WorldBlocks.blockType(reader, x, y, z);
+                            if (blockType == null) {
                                 unloadedCount++;
                                 continue;
                             }
 
-                            int fluidId = chunk.getFluidId(x, y, z);
+                            int fluidId = reader.getFluidId(x, y, z);
                             if (fluidId != Fluid.EMPTY_ID) {
                                 JsonObject fluidBlock = new JsonObject();
                                 fluidBlock.addProperty("x", x);
@@ -151,7 +150,7 @@ public class ScanRegionFeature implements McpFeature {
                                 fluidBlock.addProperty("z", z);
                                 Fluid fluid = Fluid.getAssetMap().getAsset(fluidId);
                                 fluidBlock.addProperty("fluidType", fluid != null ? fluid.getId() : null);
-                                fluidBlock.addProperty("fluidLevel", chunk.getFluidLevel(x, y, z));
+                                fluidBlock.addProperty("fluidLevel", reader.getFluidLevel(x, y, z));
                                 fluids.add(fluidBlock);
                             }
 
@@ -187,6 +186,10 @@ public class ScanRegionFeature implements McpFeature {
                 logger.atSevere().withCause(t).log("[SCAN_REGION] Exception");
                 future.complete(McpToolResponse.error(t.toString()));
             }
+        }, world).exceptionally(t -> {
+            logger.atSevere().withCause(t).log("[SCAN_REGION] Section load failed");
+            future.complete(McpToolResponse.error("Failed to load chunk sections: " + t));
+            return null;
         });
 
         return future.join();

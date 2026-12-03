@@ -6,6 +6,7 @@ import com.hypixel.hytale.logger.HytaleLogger;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
+import com.top_serveurs.hytale.plugins.mcp.world.WorldBlocks;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
 import com.top_serveurs.hytale.plugins.mcp.models.McpTool;
@@ -18,9 +19,9 @@ import java.util.concurrent.CompletableFuture;
 /**
  * Clears a block back to air. There's no registered string id for "air" - it's the static
  * {@code BlockType.EMPTY} sentinel, which {@code set_block}'s string-based lookup can never
- * resolve (confirmed live: "Air"/"Empty"/"None" all fail with "Unknown block type"). BlockAccessor's
- * own {@code breakBlock} default method is what actually clears a position, internally calling
- * {@code setBlock(x, y, z, 0, BlockType.EMPTY, 0, 0, flags)} directly - this tool just exposes that.
+ * resolve (confirmed live: "Air"/"Empty"/"None" all fail with "Unknown block type"). Clearing is
+ * {@code BlockOperations.setBlock(..., 0, BlockType.EMPTY, 0, 0, 0)} via {@link WorldBlocks#breakBlock},
+ * which is what the pre-Update-8 {@code World.breakBlock} default method did internally.
  */
 public class BreakBlockFeature implements McpFeature {
 
@@ -88,9 +89,9 @@ public class BreakBlockFeature implements McpFeature {
 
         CompletableFuture<McpToolResponse> future = new CompletableFuture<>();
 
-        world.execute(() -> {
+        WorldBlocks.loadBlocks(world, java.util.List.of(new int[]{x, y, z}), WorldBlocks.WRITE_FLAGS).thenRunAsync(() -> {
             try {
-                boolean changed = world.breakBlock(x, y, z, 0);
+                boolean changed = WorldBlocks.breakBlock(world, x, y, z);
 
                 JsonObject json = new JsonObject();
                 json.addProperty("x", x);
@@ -104,6 +105,10 @@ public class BreakBlockFeature implements McpFeature {
                 logger.atSevere().withCause(t).log("[BREAK_BLOCK] Exception");
                 future.complete(McpToolResponse.error(t.toString()));
             }
+        }, world).exceptionally(t -> {
+            logger.atSevere().withCause(t).log("[BREAK_BLOCK] Section load failed");
+            future.complete(McpToolResponse.error("Failed to load chunk sections: " + t));
+            return null;
         });
 
         return future.join();

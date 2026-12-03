@@ -7,6 +7,7 @@ import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
+import com.top_serveurs.hytale.plugins.mcp.world.WorldBlocks;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
 import com.top_serveurs.hytale.plugins.mcp.models.McpTool;
@@ -125,7 +126,7 @@ public class FlattenTerrainFeature implements McpFeature {
             final String finalFillBlockStr = fillBlockStr;
             final int finalMaxHeight = maxHeight;
 
-            world.execute(() -> {
+            WorldBlocks.loadBox(world, minX, 0, minZ, maxX, finalMaxHeight, maxZ, WorldBlocks.WRITE_FLAGS).thenRunAsync(() -> {
                 try {
                     long startTime = System.currentTimeMillis();
                     int blocksPlaced = 0;
@@ -138,17 +139,17 @@ public class FlattenTerrainFeature implements McpFeature {
                         for (int z = minZ; z <= maxZ; z++) {
                             // Fill below targetY with fill block
                             for (int y = 0; y < targetY; y++) {
-                                world.setBlock(x, y, z, fillBlock.getId(), 0);
+                                WorldBlocks.setBlock(world, x, y, z, fillBlock, 0);
                                 blocksPlaced++;
                             }
 
                             // Place surface block at targetY
-                            world.setBlock(x, targetY, z, fillBlock.getId(), 0);
+                            WorldBlocks.setBlock(world, x, targetY, z, fillBlock, 0);
                             blocksPlaced++;
 
                             // Clear above with air
                             for (int y = targetY + 1; y <= finalMaxHeight; y++) {
-                                world.setBlock(x, y, z, BlockType.EMPTY.getId(), 0);
+                                WorldBlocks.breakBlock(world, x, y, z);
                                 blocksCleared++;
                             }
                         }
@@ -180,6 +181,10 @@ public class FlattenTerrainFeature implements McpFeature {
                     logger.atSevere().withCause(t).log("[FLATTEN_TERRAIN] Exception");
                     future.complete(McpToolResponse.error(t.toString()));
                 }
+            }, world).exceptionally(t -> {
+                logger.atSevere().withCause(t).log("[FLATTEN_TERRAIN] Section load failed");
+                future.complete(McpToolResponse.error("Failed to load chunk sections: " + t));
+                return null;
             });
 
             return future.join();

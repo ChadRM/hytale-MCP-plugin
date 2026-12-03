@@ -15,7 +15,7 @@ import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
@@ -168,13 +168,13 @@ public class SetNpcPathFeature implements McpFeature {
                 double[] nearestDistanceHolder = { Double.MAX_VALUE };
                 Vector3d finalSearchCenter = searchCenter;
 
-                store.forEachChunk(NPCEntity.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
+                store.forEachChunk(NPCComponent.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
                     for (int i = 0; i < chunk.size(); i++) {
                         TransformComponent transform = chunk.getComponent(i, TransformComponent.getComponentType());
                         if (transform == null) continue;
                         double distance = transform.getPosition().distance(finalSearchCenter);
                         if (distance <= radius && distance < nearestDistanceHolder[0]) {
-                            NPCEntity npc = chunk.getComponent(i, NPCEntity.getComponentType());
+                            NPCComponent npc = chunk.getComponent(i, NPCComponent.getComponentType());
                             nearestRefHolder[0] = chunk.getReferenceTo(i);
                             nearestTypeIdHolder[0] = npc != null ? npc.getNPCTypeId() : "unknown";
                             nearestDistanceHolder[0] = distance;
@@ -187,7 +187,7 @@ public class SetNpcPathFeature implements McpFeature {
                     return;
                 }
 
-                NPCEntity targetNpc = store.getComponent(nearestRefHolder[0], NPCEntity.getComponentType());
+                NPCComponent targetNpc = store.getComponent(nearestRefHolder[0], NPCComponent.getComponentType());
                 if (targetNpc == null) {
                     future.complete(McpToolResponse.error("Found a nearby NPC reference but it no longer resolves - it may have despawned"));
                     return;

@@ -3,14 +3,13 @@ package com.top_serveurs.hytale.plugins.mcp.features;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.hypixel.hytale.logger.HytaleLogger;
-import com.hypixel.hytale.math.util.ChunkUtil;
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType;
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.Rotation;
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.RotationTuple;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
-import com.hypixel.hytale.server.core.universe.world.chunk.WorldChunk;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
+import com.top_serveurs.hytale.plugins.mcp.world.WorldBlocks;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
 import com.top_serveurs.hytale.plugins.mcp.models.McpTool;
@@ -104,31 +103,27 @@ public class SetBlockFeature implements McpFeature {
 
         CompletableFuture<McpToolResponse> future = new CompletableFuture<>();
 
-        world.execute(() -> {
+        WorldBlocks.loadBlocks(world, java.util.List.of(new int[]{x, y, z}), WorldBlocks.WRITE_FLAGS).thenRunAsync(() -> {
             try {
                 logger.atInfo().log(
                         "[SET_BLOCK] Using WORLD API at (" + x + "," + y + "," + z + ")"
                 );
 
-                // world.setBlock's default IChunkAccessorSync implementation hardcodes rotation
-                // to None - the only way to set a non-default facing is BlockAccessor.placeBlock
-                // on the chunk directly, which takes yaw/pitch/roll Rotation values.
-                WorldChunk chunk = world.getChunk(ChunkUtil.indexChunkFromBlock(x, z));
-                if (chunk == null) {
-                    future.complete(McpToolResponse.error("Chunk not loaded at (" + x + "," + y + "," + z + ")"));
+                // BlockOperations.setBlock (via WorldBlocks) writes unconditionally - no
+                // testPlaceBlock occupancy check - so it overwrites solid targets in one call,
+                // as the old 7-arg placeBlock(..., test=false) did. Facing is a RotationTuple
+                // index built from yaw only.
+                int rotationIndex = RotationTuple.index(rotation, Rotation.None, Rotation.None);
+                boolean placed;
+                try {
+                    placed = WorldBlocks.setBlock(world, x, y, z, blockType, rotationIndex);
+                } catch (WorldBlocks.NotLoadedException e) {
+                    future.complete(McpToolResponse.error(e.getMessage()));
                     return;
                 }
-                // The 8-arg placeBlock convenience overload always runs with an internal
-                // test=true occupancy check (testPlaceBlock), which rejects placement over any
-                // already-solid block and returns false without writing - previously worked
-                // around by breaking to air first. The 7-arg overload exposes the test flag
-                // directly; passing test=false skips the occupancy check and writes straight
-                // through for both air and occupied targets in one call, no break needed.
-                RotationTuple rotationTuple = RotationTuple.of(rotation, Rotation.None, Rotation.None);
-                boolean placed = chunk.placeBlock(x, y, z, blockType.getId(), rotationTuple, 0, false);
 
-                if (!placed) {
-                    future.complete(McpToolResponse.error("placeBlock rejected the placement at (" + x + "," + y + "," + z + ")"));
+                if (!placed && !WorldBlocks.isBlock(world, x, y, z, blockType)) {
+                    future.complete(McpToolResponse.error("setBlock rejected the placement at (" + x + "," + y + "," + z + ")"));
                     return;
                 }
 
@@ -138,6 +133,7 @@ public class SetBlockFeature implements McpFeature {
                 json.addProperty("z", z);
                 json.addProperty("blockType", blockTypeStr);
                 json.addProperty("rotation", rotation.name());
+                json.addProperty("changed", placed);
 
                 future.complete(McpToolResponse.success(GSON.toJson(json)));
 
@@ -145,6 +141,10 @@ public class SetBlockFeature implements McpFeature {
                 logger.atSevere().withCause(t).log("[SET_BLOCK] Exception");
                 future.complete(McpToolResponse.error(t.toString()));
             }
+        }, world).exceptionally(t -> {
+            logger.atSevere().withCause(t).log("[SET_BLOCK] Section load failed");
+            future.complete(McpToolResponse.error("Failed to load chunk sections: " + t));
+            return null;
         });
 
         return future.join();

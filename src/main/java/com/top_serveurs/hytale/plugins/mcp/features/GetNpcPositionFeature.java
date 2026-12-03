@@ -12,7 +12,7 @@ import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager;
 import com.top_serveurs.hytale.plugins.mcp.auth.McpAuthManager.AuthLevel;
 import com.top_serveurs.hytale.plugins.mcp.config.McpConfig;
@@ -129,13 +129,13 @@ public class GetNpcPositionFeature implements McpFeature {
                 String[] nearestTypeIdHolder = new String[1];
                 double[] nearestDistanceHolder = { Double.MAX_VALUE };
 
-                store.forEachChunk(NPCEntity.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
+                store.forEachChunk(NPCComponent.getComponentType(), (ArchetypeChunk<EntityStore> chunk, CommandBuffer<EntityStore> cmdBuffer) -> {
                     for (int i = 0; i < chunk.size(); i++) {
                         TransformComponent transform = chunk.getComponent(i, TransformComponent.getComponentType());
                         if (transform == null) continue;
                         double distance = transform.getPosition().distance(finalSearchCenter);
                         if (distance <= radius && distance < nearestDistanceHolder[0]) {
-                            NPCEntity npc = chunk.getComponent(i, NPCEntity.getComponentType());
+                            NPCComponent npc = chunk.getComponent(i, NPCComponent.getComponentType());
                             String npcTypeId = npc != null ? npc.getNPCTypeId() : "unknown";
                             if (npcTypeIdFilter != null && !npcTypeIdFilter.equalsIgnoreCase(npcTypeId)) continue;
                             nearestTransformHolder[0] = transform;
